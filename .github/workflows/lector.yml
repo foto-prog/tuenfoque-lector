@@ -1,10 +1,10 @@
 name: Lector de dorsales
 
 on:
-  # Every 30 minutes: imports new Drive photos and reads their bibs and faces.
+  # Every 15 minutes: imports new Drive photos (thumbnail + watermark) and reads their bibs and faces.
   # A run with nothing to do ends in about a minute.
   schedule:
-    - cron: "*/30 * * * *"
+    - cron: "*/15 * * * *"
   # "Run workflow" button, to start it right away after uploading a race
   workflow_dispatch:
 
