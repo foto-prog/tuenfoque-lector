@@ -1,9 +1,10 @@
 import { createRequire as __cr } from 'node:module'; const require = __cr(import.meta.url);
 
 // scripts/lector-pc.ts
-import { readFile } from "node:fs/promises";
-import path2 from "node:path";
+import { readFile as readFile2 } from "node:fs/promises";
+import path3 from "node:path";
 import { fileURLToPath } from "node:url";
+import sharp5 from "sharp";
 
 // src/lib/bibs.ts
 import sharp from "sharp";
@@ -344,8 +345,66 @@ function distinctiveness(descriptor) {
   return bg.reduce((s, b) => s + faceDistance(descriptor, b), 0) / bg.length;
 }
 
-// scripts/lector-ia.ts
+// src/lib/watermark.ts
+import { readFile } from "node:fs/promises";
+import path2 from "node:path";
 import sharp3 from "sharp";
+var THUMB_WIDTH = 560;
+var PREVIEW_WIDTH = 1600;
+async function renderThumb(original) {
+  return sharp3(original).rotate().resize({ width: THUMB_WIDTH, withoutEnlargement: true }).jpeg({ quality: 70, mozjpeg: true }).toBuffer();
+}
+var logos = null;
+function loadLogos() {
+  logos ??= (async () => {
+    const dir = path2.join(process.cwd(), "public", "brand");
+    const [white, black] = await Promise.all([
+      readFile(path2.join(dir, "logo-white.png")),
+      readFile(path2.join(dir, "logo-black.png"))
+    ]);
+    const meta = await sharp3(white).metadata();
+    return {
+      white: white.toString("base64"),
+      black: black.toString("base64"),
+      ratio: (meta.height ?? 363) / (meta.width ?? 2e3)
+    };
+  })();
+  return logos;
+}
+async function renderWatermarked(original) {
+  const base = sharp3(original).rotate().resize({ width: PREVIEW_WIDTH, withoutEnlargement: true });
+  const { data, info } = await base.toBuffer({ resolveWithObject: true });
+  const W = info.width;
+  const H = info.height;
+  const { white, black, ratio } = await loadLogos();
+  const tileW = Math.round(W * 0.2);
+  const tileH = Math.round(tileW * ratio);
+  const gapX = Math.round(tileW * 0.55);
+  const gapY = Math.round(tileH * 2.6);
+  const cellW = tileW + gapX;
+  const cellH = tileH + gapY;
+  const bigW = Math.round(W * 0.46);
+  const bigH = Math.round(bigW * ratio);
+  const logo = (href, x, y, w, h, opacity) => `<image href="data:image/png;base64,${href}" x="${x}" y="${y}" width="${w}" height="${h}" opacity="${opacity}" preserveAspectRatio="xMidYMid meet"/>`;
+  const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="${W}" height="${H}" viewBox="0 0 ${W} ${H}">
+  <defs>
+    <pattern id="tile" width="${cellW}" height="${cellH}" patternUnits="userSpaceOnUse" patternTransform="rotate(-24)">
+      ${logo(black, 2, 2, tileW, tileH, 0.1)}
+      ${logo(white, 0, 0, tileW, tileH, 0.34)}
+      ${logo(black, cellW / 2 + 2, cellH / 2 + 2, tileW, tileH, 0.1)}
+      ${logo(white, cellW / 2, cellH / 2, tileW, tileH, 0.34)}
+    </pattern>
+  </defs>
+  <rect x="${-W}" y="${-H}" width="${W * 3}" height="${H * 3}" fill="url(#tile)"/>
+  ${logo(black, (W - bigW) / 2 + 3, (H - bigH) / 2 + 3, bigW, bigH, 0.16)}
+  ${logo(white, (W - bigW) / 2, (H - bigH) / 2, bigW, bigH, 0.62)}
+  <text x="${W - 24}" y="${H - 22}" text-anchor="end" font-family="Helvetica, Arial, sans-serif" font-size="${Math.round(W * 0.012)}" letter-spacing="2" fill="#ffffff" fill-opacity="0.75">VISTA PREVIA \xB7 TU ENFOQUE</text>
+</svg>`;
+  return sharp3(data).composite([{ input: Buffer.from(svg), top: 0, left: 0 }]).jpeg({ quality: 78, mozjpeg: true }).toBuffer();
+}
+
+// scripts/lector-ia.ts
+import sharp4 from "sharp";
 var MODEL = process.env.NVIDIA_MODELO ?? "nvidia/nemotron-3.5-super-vl-120b-a12b";
 var URL2 = "https://integrate.api.nvidia.com/v1/chat/completions";
 var PROMPT = `Foto de una carrera deportiva. Para cada corredor visible, lee el n\xFAmero de su dorsal (bib).
@@ -359,7 +418,7 @@ No incluyas n\xFAmeros de la camiseta, publicidad, a\xF1os ni fechas. Si no hay 
 var wait = (ms) => new Promise((r) => setTimeout(r, ms));
 async function modelBibs(photo) {
   if (!process.env.NVIDIA_API_KEY) return null;
-  const image = await sharp3(photo).rotate().resize(1600, 1600, { fit: "inside" }).jpeg({ quality: 85 }).toBuffer();
+  const image = await sharp4(photo).rotate().resize(1600, 1600, { fit: "inside" }).jpeg({ quality: 85 }).toBuffer();
   return ask(PROMPT, image, parse);
 }
 var ZOOM_PROMPT = `Recorte ampliado de una foto de carrera. Busca el dorsal: el cartel de papel o tela con el n\xFAmero del corredor, sujeto al pecho, la cintura o la bicicleta.
@@ -367,7 +426,7 @@ Si puedes leer con seguridad todos los d\xEDgitos de ese n\xFAmero, responde SOL
 Si el n\xFAmero est\xE1 cortado o tapado en parte, o solo hay n\xFAmeros estampados en la ropa (espalda o pecho de la camiseta), publicidad o fechas, responde {"numero":null}. No adivines d\xEDgitos.`;
 async function confirmZoomed(photo, m) {
   if (!process.env.NVIDIA_API_KEY || m.x === null || m.y === null) return false;
-  const img = sharp3(photo).rotate();
+  const img = sharp4(photo).rotate();
   const meta = await img.metadata();
   const turned = (meta.orientation ?? 1) >= 5;
   const W = (turned ? meta.height : meta.width) ?? 0;
@@ -376,7 +435,7 @@ async function confirmZoomed(photo, m) {
   const side = Math.min(W, H, Math.max(400, Math.round(Math.min(W, H) * 0.3)));
   const left = Math.min(Math.max(0, Math.round(m.x * W - side / 2)), W - side);
   const top = Math.min(Math.max(0, Math.round(m.y * H - side / 2)), H - side);
-  const crop = await sharp3(await img.toBuffer()).extract({ left, top, width: side, height: side }).resize(1024, 1024, { fit: "inside" }).jpeg({ quality: 90 }).toBuffer();
+  const crop = await sharp4(await img.toBuffer()).extract({ left, top, width: side, height: side }).resize(1024, 1024, { fit: "inside" }).jpeg({ quality: 90 }).toBuffer();
   const again = await ask(ZOOM_PROMPT, crop, (text) => {
     const json = text.slice(text.indexOf("{"), text.lastIndexOf("}") + 1);
     try {
@@ -488,9 +547,9 @@ async function mergeReadings(ocr, model, faces, ignore, confirm) {
 }
 
 // scripts/lector-pc.ts
-var VERSION = "1.3.0";
+var VERSION = "1.4.0";
 var NEIGHBOURS = 3;
-var here = path2.dirname(fileURLToPath(import.meta.url));
+var here = path3.dirname(fileURLToPath(import.meta.url));
 var log = (...a) => console.log((/* @__PURE__ */ new Date()).toLocaleString("es-VE"), "\xB7", ...a);
 var wait2 = (ms) => new Promise((r) => setTimeout(r, ms));
 function readConfig(text) {
@@ -502,9 +561,9 @@ function readConfig(text) {
 }
 (async () => {
   const once = process.argv.includes("--una-vez");
-  const configPath = process.argv.slice(2).find((a) => !a.startsWith("--")) ?? path2.join(here, "config.json");
+  const configPath = process.argv.slice(2).find((a) => !a.startsWith("--")) ?? path3.join(here, "config.json");
   const fromEnv = process.env.LECTOR_SITIO && process.env.LECTOR_CLAVE;
-  const text = fromEnv ? null : await readFile(configPath, "utf8").catch(() => null);
+  const text = fromEnv ? null : await readFile2(configPath, "utf8").catch(() => null);
   const minutes = Number(process.env.LECTOR_MINUTOS ?? 0);
   const deadline = minutes > 0 ? Date.now() + minutes * 6e4 : Infinity;
   if (text === null && !fromEnv) {
@@ -520,7 +579,7 @@ function readConfig(text) {
     claveSincronizar: process.env.LECTOR_CLAVE,
     lectorParalelo: Number(process.env.LECTOR_PARALELO ?? 2)
   } : readConfig(text);
-  const ROOT = path2.resolve(cfg.carpeta);
+  const ROOT = path3.resolve(cfg.carpeta);
   if (!cfg.sitio || !cfg.claveSincronizar) {
     log('Falta "sitio" o "claveSincronizar" en config.json: el lector no puede hablar con la web.');
     process.exit(1);
@@ -550,8 +609,8 @@ function readConfig(text) {
   function localPath(archivo) {
     if (!archivo.startsWith("pc:")) return null;
     const rel = Buffer.from(archivo.slice(3), "base64url").toString("utf8");
-    const full = path2.resolve(ROOT, ...rel.split("/"));
-    return full.startsWith(ROOT + path2.sep) ? full : null;
+    const full = path3.resolve(ROOT, ...rel.split("/"));
+    return full.startsWith(ROOT + path3.sep) ? full : null;
   }
   let drive = null;
   async function fromDrive(id) {
@@ -567,9 +626,77 @@ function readConfig(text) {
   async function original(archivo) {
     if (archivo.startsWith("pc:")) {
       const file = localPath(archivo);
-      return file ? readFile(file).catch(() => null) : null;
+      return file ? readFile2(file).catch(() => null) : null;
     }
     return fromDrive(archivo);
+  }
+  async function upload(folder, name, body) {
+    if (!drive || drive.vence < Date.now()) drive = await site("/api/lector/token");
+    const boundary = `tuenfoque${Date.now()}${Math.random().toString(36).slice(2)}`;
+    const meta = JSON.stringify({ name, parents: [folder], mimeType: "image/jpeg" });
+    const payload = Buffer.concat([
+      Buffer.from(`--${boundary}\r
+Content-Type: application/json; charset=UTF-8\r
+\r
+${meta}\r
+--${boundary}\r
+Content-Type: image/jpeg\r
+\r
+`),
+      body,
+      Buffer.from(`\r
+--${boundary}--`)
+    ]);
+    const res = await fetch("https://www.googleapis.com/upload/drive/v3/files?uploadType=multipart&supportsAllDrives=true&fields=id", {
+      method: "POST",
+      headers: { Authorization: `Bearer ${drive.token}`, "Content-Type": `multipart/related; boundary=${boundary}` },
+      body: new Uint8Array(payload),
+      signal: AbortSignal.timeout(12e4)
+    });
+    if (res.status === 401) drive = null;
+    if (!res.ok) throw new Error(`Drive respondi\xF3 ${res.status} al subir ${name}`);
+    return (await res.json()).id;
+  }
+  async function importNew() {
+    const { carreras } = await site("/api/lector/importar");
+    let total = 0;
+    for (const c of carreras) {
+      log(`${c.slug}: ${c.archivos.length} fotos nuevas por importar`);
+      const queue = [...c.archivos];
+      let added = 0;
+      let failed = 0;
+      const worker = async () => {
+        for (let a = queue.shift(); a && Date.now() < deadline; a = queue.shift()) {
+          try {
+            const photo = await fromDrive(a.id);
+            const meta = await sharp5(photo).metadata();
+            const turned = (meta.orientation ?? 1) >= 5;
+            const [thumb, preview] = await Promise.all([renderThumb(photo), renderWatermarked(photo)]);
+            const base = a.nombre.replace(/\.[^.]+$/, "");
+            const [miniatura, vista] = await Promise.all([
+              upload(c.vistas, `${base}-t.jpg`, thumb),
+              upload(c.vistas, `${base}-p.jpg`, preview)
+            ]);
+            await site("/api/lector/importar/listo", {
+              carrera: c.id,
+              archivo: a,
+              miniatura,
+              vista,
+              ancho: (turned ? meta.height : meta.width) ?? 0,
+              alto: (turned ? meta.width : meta.height) ?? 0
+            });
+            added++;
+          } catch (e) {
+            failed++;
+            log(`  importar ${a.nombre}: ${e instanceof Error ? e.message : e}`);
+          }
+        }
+      };
+      await Promise.all(Array.from({ length: PARALLEL }, worker));
+      log(`${c.slug}: ${added} importadas${failed ? `, ${failed} con error (se reintentan en la pr\xF3xima vuelta)` : ""}`);
+      total += added;
+    }
+    return total;
   }
   async function readRace(c) {
     const todo = c.fotos.map((f, i) => ({ f, i })).filter(({ f }) => !f.leida);
@@ -665,14 +792,11 @@ function readConfig(text) {
       return;
     }
     try {
-      for (let round = 0; round < 50; round++) {
-        const r = await site("/api/cron/sync").catch(() => null);
-        if (!r || !Object.values(r).some((e) => (e.remaining ?? 0) > 0)) break;
-      }
+      const imported = fromEnv ? await importNew() : 0;
       const { carreras } = await site("/api/lector/pendientes");
       let read = 0;
       for (const c of carreras) read += await readRace(c);
-      if (!read && once) {
+      if (!read && !imported && once) {
         log("Nada pendiente por leer");
         return;
       }
