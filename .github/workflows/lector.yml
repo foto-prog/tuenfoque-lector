@@ -28,15 +28,23 @@ jobs:
           cache: npm
       - run: npm ci --no-audit --no-fund
       - name: Leer dorsales
-        run: node lector.mjs --una-vez
+        # The reader ends with code 75 every LECTOR_MAX_FOTOS photos so the face detector starts
+        # again with fresh memory; it is relaunched until nothing is left or 5 h have passed
+        run: |
+          end=$((SECONDS + 300 * 60))
+          while [ $((end - SECONDS)) -ge 120 ]; do
+            code=0
+            LECTOR_MINUTOS=$(( (end - SECONDS) / 60 )) node lector.mjs --una-vez || code=$?
+            [ $code -eq 75 ] && continue
+            exit $code
+          done
         env:
           LECTOR_SITIO: ${{ secrets.LECTOR_SITIO }}
           LECTOR_CLAVE: ${{ secrets.LECTOR_CLAVE }}
           # Second reading of bibs with NVIDIA's vision model (empty = OCR only)
           NVIDIA_API_KEY: ${{ secrets.NVIDIA_API_KEY }}
           LECTOR_PARALELO: "4"
-          # Stops taking new photos after 5 h; the next run continues
-          LECTOR_MINUTOS: "300"
+          LECTOR_MAX_FOTOS: "250"
       # GitHub pauses scheduled tasks in repositories with no changes for 60 days:
       # an empty commit every 45 days keeps it running
       - name: Mantener activa la tarea

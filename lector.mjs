@@ -547,7 +547,7 @@ async function mergeReadings(ocr, model, faces, ignore, confirm) {
 }
 
 // scripts/lector-pc.ts
-var VERSION = "1.4.0";
+var VERSION = "1.5.0";
 var NEIGHBOURS = 3;
 var here = path3.dirname(fileURLToPath(import.meta.url));
 var log = (...a) => console.log((/* @__PURE__ */ new Date()).toLocaleString("es-VE"), "\xB7", ...a);
@@ -566,6 +566,10 @@ function readConfig(text) {
   const text = fromEnv ? null : await readFile2(configPath, "utf8").catch(() => null);
   const minutes = Number(process.env.LECTOR_MINUTOS ?? 0);
   const deadline = minutes > 0 ? Date.now() + minutes * 6e4 : Infinity;
+  const maxPhotos = Number(process.env.LECTOR_MAX_FOTOS ?? 0) || Infinity;
+  const RESTART = 75;
+  let readHere = 0;
+  let restart = false;
   if (text === null && !fromEnv) {
     log(`No encuentro config.json en ${here}`);
     log("Copia lector.mjs, package.json y los .bat a la carpeta del agente (la que tiene tu config.json),");
@@ -717,7 +721,7 @@ Content-Type: image/jpeg\r
     const started = Date.now();
     const queue = [...todo];
     const worker = async () => {
-      for (let item = queue.shift(); item && Date.now() < deadline; item = queue.shift()) {
+      for (let item = queue.shift(); item && Date.now() < deadline && !restart; item = queue.shift()) {
         const { f, i } = item;
         try {
           const photo = await original(f.archivo);
@@ -747,9 +751,14 @@ Content-Type: image/jpeg\r
           sure[i] = /* @__PURE__ */ new Set([...f.dorsales.filter((d) => d.manual).map((d) => d.dorsal), ...read.bibs.map((b) => b.bib)]);
           if (read.maybe.length) maybe.set(i, read.maybe.map((b) => ({ dorsal: b.bib, confianza: b.confidence })));
           done++;
+          if (++readHere >= maxPhotos) restart = true;
         } catch (e) {
           failed++;
           log(`  ${f.nombre}: ${e instanceof Error ? e.message : e}`);
+          if (typeof e === "number" || /^\d+$/.test(e instanceof Error ? e.message : String(e))) {
+            log("El detector de rostros se qued\xF3 sin memoria: reinicio el lector");
+            restart = true;
+          }
         }
         if (done && (done + failed) % 25 === 0) {
           const per = (Date.now() - started) / 1e3 / (done + failed);
@@ -795,7 +804,11 @@ Content-Type: image/jpeg\r
       const imported = fromEnv ? await importNew() : 0;
       const { carreras } = await site("/api/lector/pendientes");
       let read = 0;
-      for (const c of carreras) read += await readRace(c);
+      for (const c of carreras) if (!restart) read += await readRace(c);
+      if (restart && fromEnv) {
+        log(`Pausa para liberar memoria (${readHere} fotos le\xEDdas en esta tanda)`);
+        process.exit(RESTART);
+      }
       if (!read && !imported && once) {
         log("Nada pendiente por leer");
         return;
